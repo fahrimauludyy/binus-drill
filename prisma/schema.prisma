@@ -1,0 +1,87 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Question {
+  id             String          @id @default(cuid())
+  course         String
+  type           String
+  difficulty     String          @default("Medium")
+  question       String
+  code           String?
+  options        Json
+  answer         Int
+  explanation    String
+  createdAt      DateTime        @default(now())
+  wrongQuestions WrongQuestion[]
+
+  @@index([course])
+  @@index([type])
+  @@index([difficulty])
+}
+
+model WrongQuestion {
+  id         String   @id @default(cuid())
+  sessionKey String
+  questionId String
+  createdAt  DateTime @default(now())
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionKey, questionId])
+  @@index([sessionKey])
+}
+
+model CPProblem {
+  id          String         @id @default(cuid())
+  title       String
+  difficulty  String
+  topic       String
+  desc        String
+  inputFmt    String
+  outputFmt   String
+  testCases   Json
+  starter     String
+  solution    String
+  hint        String
+  createdAt   DateTime       @default(now())
+  submissions CPSubmission[]
+
+  @@index([difficulty])
+}
+
+model CPSubmission {
+  id          String   @id @default(cuid())
+  sessionKey  String
+  problemId   String
+  code        String
+  verdict     String
+  passedCount Int
+  totalCount  Int
+  createdAt   DateTime @default(now())
+
+  problem CPProblem @relation(fields: [problemId], references: [id], onDelete: Cascade)
+
+  @@index([sessionKey, problemId])
+}
+
+model StudyMaterial {
+  id            String   @id @default(cuid())
+  title         String
+  course        String
+  category      String
+  fileName      String
+  fileType      String
+  fileSize      Int
+  slideCount    Int      @default(1)
+  extractedText String   @db.Text
+  createdAt     DateTime @default(now())
+
+  @@index([course])
+  @@index([category])
+}
