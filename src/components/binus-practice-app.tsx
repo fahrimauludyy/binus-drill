@@ -408,7 +408,7 @@ export function BinusPracticeApp({
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main className="mx-auto w-full max-w-[1480px] flex-1 px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
           {activeTab === "launcher" && (
             <PracticeLauncher
               questions={questions}
@@ -461,7 +461,7 @@ export function BinusPracticeApp({
         </main>
 
         <footer className="border-t border-[#22262E] bg-[#090A0C] py-5">
-          <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 text-xs text-[#5C6470] sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+          <div className="mx-auto flex max-w-[1480px] flex-col gap-2 px-4 text-xs text-[#5C6470] sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-10">
             <span>
               BINUS Exam &amp; Quiz Practice — Platform Latihan Mandiri Computer Science
             </span>

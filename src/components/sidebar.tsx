@@ -257,7 +257,7 @@ export function Sidebar({
       <aside
         className={cn(
           "hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen lg:shrink-0 border-r border-[#22262E] bg-[#111317] transition-[width] duration-200",
-          collapsed ? "lg:w-[76px]" : "lg:w-[272px]"
+          collapsed ? "lg:w-[76px]" : "lg:w-[248px]"
         )}
       >
         {/* Brand & Collapse Toggle */}

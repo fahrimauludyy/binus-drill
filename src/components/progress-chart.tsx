@@ -345,7 +345,7 @@ export function ProgressChart({ history }: ProgressChartProps) {
   return (
     <section className="rounded-2xl border border-[#22262E] bg-[#111317] p-5 sm:p-6 space-y-5">
       {/* Header & Kontrol Periode */}
-      <div className="flex flex-col gap-3.5 border-b border-[#22262E] pb-4 xl:flex-row xl:items-center xl:justify-between">
+      <div className="flex flex-col gap-3.5 border-b border-[#22262E] pb-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-lg font-semibold text-[#F3F4F6]">

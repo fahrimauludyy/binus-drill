@@ -5,11 +5,13 @@ import dynamic from "next/dynamic";
 import type { Monaco } from "@monaco-editor/react";
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   CheckCircle2,
   Clock,
   Code2,
   Copy,
+  FileText,
   Info,
   KeyRound,
   Lightbulb,
@@ -18,6 +20,9 @@ import {
   Plus,
   RotateCcw,
   Send,
+  Sparkles,
+  Trash2,
+  Upload,
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -46,7 +51,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { CP_DIFFICULTIES } from "@/lib/constants";
-import type { CPProblemDTO, JudgeResponse } from "@/lib/types";
+import type { GenerateCPProblemResponse } from "@/lib/cp-generator";
+import type { CPProblemDTO, CPTestCase, JudgeResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const MonacoEditor = dynamic(() => import("@monaco-editor/react"), {
@@ -88,7 +94,15 @@ export function CPArena({
   const [codeByProblem, setCodeByProblem] = React.useState<
     Record<string, string>
   >({});
-  const [customInput, setCustomInput] = React.useState<string>("");
+  const [customInput, setCustomInput] = React.useState<string>(() => {
+    const first = problems[0];
+    if (!first) return "";
+    return (
+      first.testCases.find((tc) => tc.isSample)?.input ??
+      first.testCases[0]?.input ??
+      ""
+    );
+  });
   const [isRunning, setIsRunning] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [judgeResult, setJudgeResult] = React.useState<JudgeResponse | null>(
@@ -96,8 +110,18 @@ export function CPArena({
   );
   const [copiedSample, setCopiedSample] = React.useState<string | null>(null);
 
-  // Modal Tambah Soal CP Custom
+  // Modal Tambah Soal CP (Auto-Generate dari Berkas)
+  const cpFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [addModalOpen, setAddModalOpen] = React.useState(false);
+  const [modalStep, setModalStep] = React.useState<"upload" | "preview">("upload");
+  const [cpFile, setCpFile] = React.useState<File | null>(null);
+  const [cpDragging, setCpDragging] = React.useState(false);
+  const [cpInstruction, setCpInstruction] = React.useState("");
+  const [generatingCP, setGeneratingCP] = React.useState(false);
+  const [genEngine, setGenEngine] = React.useState<"gemini" | "local-fallback" | null>(null);
+  const [genNote, setGenNote] = React.useState<string | undefined>(undefined);
+  const [genSourceName, setGenSourceName] = React.useState<string>("");
+
   const [creatingProblem, setCreatingProblem] = React.useState(false);
   const [newTitle, setNewTitle] = React.useState("");
   const [newDifficulty, setNewDifficulty] = React.useState<string>("Easy");
@@ -105,10 +129,9 @@ export function CPArena({
   const [newDesc, setNewDesc] = React.useState("");
   const [newInputFmt, setNewInputFmt] = React.useState("");
   const [newOutputFmt, setNewOutputFmt] = React.useState("");
-  const [newSampleIn, setNewSampleIn] = React.useState("");
-  const [newSampleOut, setNewSampleOut] = React.useState("");
-  const [newHiddenIn, setNewHiddenIn] = React.useState("");
-  const [newHiddenOut, setNewHiddenOut] = React.useState("");
+  const [newTestCases, setNewTestCases] = React.useState<CPTestCase[]>([
+    { input: "", expectedOutput: "", isSample: true },
+  ]);
   const [newStarter, setNewStarter] = React.useState(DEFAULT_CUSTOM_STARTER);
   const [newSolution, setNewSolution] = React.useState(DEFAULT_CUSTOM_STARTER);
   const [newHint, setNewHint] = React.useState("");
@@ -132,15 +155,13 @@ export function CPArena({
     );
   }, [selectedProblem]);
 
-  // Sinkronkan customInput & reset verdict saat ganti soal
-  React.useEffect(() => {
-    if (!selectedProblem) return;
+  const handleSelectProblem = React.useCallback((problem: CPProblemDTO) => {
+    setSelectedId(problem.id);
     const firstSample =
-      selectedProblem.testCases.find((tc) => tc.isSample) ??
-      selectedProblem.testCases[0];
+      problem.testCases.find((tc) => tc.isSample) ?? problem.testCases[0];
     setCustomInput(firstSample?.input ?? "");
     setJudgeResult(null);
-  }, [selectedProblem?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   const currentCode = selectedProblem
     ? codeByProblem[selectedProblem.id] ?? selectedProblem.starter
@@ -260,27 +281,92 @@ export function CPArena({
     }
   };
 
+  const resetAddCPModal = () => {
+    setModalStep("upload");
+    setCpFile(null);
+    setCpInstruction("");
+    setGenEngine(null);
+    setGenNote(undefined);
+    setGenSourceName("");
+    setNewTitle("");
+    setNewDifficulty("Easy");
+    setNewTopic("Array & Looping");
+    setNewDesc("");
+    setNewInputFmt("");
+    setNewOutputFmt("");
+    setNewTestCases([{ input: "", expectedOutput: "", isSample: true }]);
+    setNewStarter(DEFAULT_CUSTOM_STARTER);
+    setNewSolution(DEFAULT_CUSTOM_STARTER);
+    setNewHint("");
+    if (cpFileInputRef.current) cpFileInputRef.current.value = "";
+  };
+
+  const handleGenerateCPFromFile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cpFile) {
+      toast.error("Pilih file contoh soal CP terlebih dahulu (.pdf, .docx, .pptx, .txt, .md).");
+      return;
+    }
+
+    setGeneratingCP(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", cpFile);
+      if (cpInstruction.trim()) {
+        formData.append("instruction", cpInstruction.trim());
+      }
+
+      const res = await fetch("/api/cp-problems/generate", {
+        method: "POST",
+        body: formData,
+      });
+      const data: GenerateCPProblemResponse & { error?: string } = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || "Gagal men-generate soal CP dari berkas.");
+        return;
+      }
+
+      const p = data.problem;
+      setGenEngine(data.engine);
+      setGenNote(data.note);
+      setGenSourceName(data.sourceFileName);
+      setNewTitle(p.title);
+      setNewDifficulty(p.difficulty);
+      setNewTopic(p.topic);
+      setNewDesc(p.desc);
+      setNewInputFmt(p.inputFmt);
+      setNewOutputFmt(p.outputFmt);
+      setNewTestCases(
+        p.testCases.length > 0
+          ? p.testCases
+          : [{ input: "", expectedOutput: "", isSample: true }]
+      );
+      setNewStarter(p.starter);
+      setNewSolution(p.solution);
+      setNewHint(p.hint);
+      setModalStep("preview");
+      toast.success(
+        `Soal "${p.title}" berhasil di-generate (${p.testCases.length} test cases)!`
+      );
+    } catch {
+      toast.error("Terjadi kesalahan jaringan saat memproses berkas soal CP.");
+    } finally {
+      setGeneratingCP(false);
+    }
+  };
+
   const handleCreateCPProblem = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedCases = newTestCases.filter(
+      (tc) => tc.input.trim().length > 0 || tc.expectedOutput.trim().length > 0
+    );
+    if (cleanedCases.length === 0) {
+      toast.error("Minimal harus memiliki 1 test case.");
+      return;
+    }
+
     setCreatingProblem(true);
     try {
-      const testCases = [
-        {
-          input: newSampleIn,
-          expectedOutput: newSampleOut,
-          isSample: true,
-        },
-        ...(newHiddenIn.trim() || newHiddenOut.trim()
-          ? [
-              {
-                input: newHiddenIn,
-                expectedOutput: newHiddenOut,
-                isSample: false,
-              },
-            ]
-          : []),
-      ];
-
       const res = await fetch("/api/cp-problems", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -291,7 +377,7 @@ export function CPArena({
           desc: newDesc,
           inputFmt: newInputFmt,
           outputFmt: newOutputFmt,
-          testCases,
+          testCases: cleanedCases,
           starter: newStarter,
           solution: newSolution,
           hint: newHint,
@@ -306,20 +392,10 @@ export function CPArena({
       }
 
       onProblemCreated(data.problem);
-      setSelectedId(data.problem.id);
-      toast.success("Soal CP custom berhasil ditambahkan.");
+      handleSelectProblem(data.problem);
+      toast.success(`Soal CP "${data.problem.title}" berhasil ditambahkan ke Arena CP.`);
       setAddModalOpen(false);
-      setNewTitle("");
-      setNewDesc("");
-      setNewInputFmt("");
-      setNewOutputFmt("");
-      setNewSampleIn("");
-      setNewSampleOut("");
-      setNewHiddenIn("");
-      setNewHiddenOut("");
-      setNewStarter(DEFAULT_CUSTOM_STARTER);
-      setNewSolution(DEFAULT_CUSTOM_STARTER);
-      setNewHint("");
+      resetAddCPModal();
     } catch {
       toast.error("Terjadi kesalahan jaringan saat menambah soal CP.");
     } finally {
@@ -345,7 +421,7 @@ export function CPArena({
               <button
                 key={problem.id}
                 type="button"
-                onClick={() => setSelectedId(problem.id)}
+                onClick={() => handleSelectProblem(problem)}
                 className={cn(
                   "inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
                   isSelected
@@ -810,214 +886,432 @@ export function CPArena({
         </div>
       )}
 
-      {/* Modal Tambah Soal CP Custom */}
-      <Dialog open={addModalOpen} onOpenChange={setAddModalOpen}>
-        <DialogContent className="max-w-2xl">
+      {/* Modal Tambah Soal CP Otomatis dari Berkas */}
+      <Dialog
+        open={addModalOpen}
+        onOpenChange={(open) => {
+          setAddModalOpen(open);
+          if (!open) resetAddCPModal();
+        }}
+      >
+        <DialogContent className="max-w-3xl">
           <DialogHeader>
-            <DialogTitle>Tambah Soal CP Bahasa C</DialogTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              <DialogTitle>Tambah Soal CP Bahasa C</DialogTitle>
+              {modalStep === "preview" && genEngine && (
+                <Badge variant={genEngine === "gemini" ? "emerald" : "warning"}>
+                  {genEngine === "gemini" ? "Gemini AI" : "Parser Lokal"}
+                </Badge>
+              )}
+            </div>
             <DialogDescription>
-              Buat soal latihan pemrograman C kustom beserta sample &amp; hidden test case.
+              {modalStep === "upload"
+                ? "Cukup unggah file contoh soal CP (.pdf, .docx, .pptx, .txt, .md) — format input/output, test cases, hint, starter template, dan kunci jawaban C akan otomatis ter-generate."
+                : `Pratinjau hasil generate otomatis${
+                    genSourceName ? ` dari "${genSourceName}"` : ""
+                  }. Kamu bisa langsung simpan atau sunting bagian tertentu.`}
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleCreateCPProblem} className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="sm:col-span-2 space-y-1.5">
-                <label className="text-xs font-medium text-[#9CA3AF]">
-                  Judul Soal
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="Contoh: Jumlah Bilangan Prima"
-                  className="h-10 w-full rounded-xl border border-[#22262E] bg-[#090A0C] px-3 text-sm text-[#F3F4F6] placeholder:text-[#5C6470] focus:border-[#10B981] focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#9CA3AF]">
-                  Tingkat Kesulitan
-                </label>
-                <Select value={newDifficulty} onValueChange={setNewDifficulty}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {CP_DIFFICULTIES.map((d) => (
-                      <SelectItem key={d} value={d}>
-                        {d}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[#9CA3AF]">
-                Topik Algoritma
-              </label>
-              <input
-                type="text"
-                required
-                value={newTopic}
-                onChange={(e) => setNewTopic(e.target.value)}
-                placeholder="Contoh: String, Recursion, Sorting"
-                className="h-10 w-full rounded-xl border border-[#22262E] bg-[#090A0C] px-3 text-sm text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[#9CA3AF]">
-                Deskripsi Soal
-              </label>
-              <textarea
-                required
-                rows={3}
-                value={newDesc}
-                onChange={(e) => setNewDesc(e.target.value)}
-                placeholder="Jelaskan cerita soal dan aturan pengerjaan..."
-                className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-3 text-sm text-[#F3F4F6] placeholder:text-[#5C6470] focus:border-[#10B981] focus:outline-none"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#9CA3AF]">
-                  Format Input
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newInputFmt}
-                  onChange={(e) => setNewInputFmt(e.target.value)}
-                  placeholder="Satu bilangan bulat N..."
-                  className="h-10 w-full rounded-xl border border-[#22262E] bg-[#090A0C] px-3 text-sm text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#9CA3AF]">
-                  Format Output
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newOutputFmt}
-                  onChange={(e) => setNewOutputFmt(e.target.value)}
-                  placeholder="Cetak hasil perhitungan..."
-                  className="h-10 w-full rounded-xl border border-[#22262E] bg-[#090A0C] px-3 text-sm text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#9CA3AF]">
-                  Sample Input
-                </label>
-                <textarea
-                  required
-                  rows={2}
-                  value={newSampleIn}
-                  onChange={(e) => setNewSampleIn(e.target.value)}
-                  className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-2.5 font-mono text-xs text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#9CA3AF]">
-                  Sample Output
-                </label>
-                <textarea
-                  required
-                  rows={2}
-                  value={newSampleOut}
-                  onChange={(e) => setNewSampleOut(e.target.value)}
-                  className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-2.5 font-mono text-xs text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#9CA3AF]">
-                  Hidden Test Input (Opsional)
-                </label>
-                <textarea
-                  rows={2}
-                  value={newHiddenIn}
-                  onChange={(e) => setNewHiddenIn(e.target.value)}
-                  className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-2.5 font-mono text-xs text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#9CA3AF]">
-                  Hidden Test Output (Opsional)
-                </label>
-                <textarea
-                  rows={2}
-                  value={newHiddenOut}
-                  onChange={(e) => setNewHiddenOut(e.target.value)}
-                  className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-2.5 font-mono text-xs text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[#9CA3AF]">
-                Hint Algoritma
-              </label>
-              <input
-                type="text"
-                required
-                value={newHint}
-                onChange={(e) => setNewHint(e.target.value)}
-                placeholder="Petunjuk singkat pendekatan algoritma..."
-                className="h-10 w-full rounded-xl border border-[#22262E] bg-[#090A0C] px-3 text-sm text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#9CA3AF]">
-                  Starter Template (C)
-                </label>
-                <textarea
-                  required
-                  rows={4}
-                  value={newStarter}
-                  onChange={(e) => setNewStarter(e.target.value)}
-                  className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-2.5 font-mono text-xs text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#9CA3AF]">
-                  Kunci Jawaban (C)
-                </label>
-                <textarea
-                  required
-                  rows={4}
-                  value={newSolution}
-                  onChange={(e) => setNewSolution(e.target.value)}
-                  className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-2.5 font-mono text-xs text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setAddModalOpen(false)}
+          {modalStep === "upload" ? (
+            <form onSubmit={handleGenerateCPFromFile} className="space-y-4">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setCpDragging(true);
+                }}
+                onDragLeave={() => setCpDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setCpDragging(false);
+                  const dropped = e.dataTransfer.files?.[0] ?? null;
+                  if (dropped) setCpFile(dropped);
+                }}
+                onClick={() => cpFileInputRef.current?.click()}
+                className={cn(
+                  "flex flex-col items-center justify-center rounded-2xl border border-dashed px-5 py-10 text-center transition-colors cursor-pointer",
+                  cpDragging
+                    ? "border-[#10B981] bg-[#10B981]/10"
+                    : cpFile
+                    ? "border-[#10B981]/50 bg-[#10B981]/6"
+                    : "border-[#2A303B] bg-[#090A0C] hover:border-[#3A4352] hover:bg-[#0F1216]"
+                )}
               >
-                Batal
-              </Button>
-              <Button type="submit" disabled={creatingProblem}>
-                {creatingProblem ? "Menyimpan..." : "Tambah Soal CP"}
-              </Button>
-            </DialogFooter>
-          </form>
+                <input
+                  ref={cpFileInputRef}
+                  type="file"
+                  accept=".pdf,.docx,.pptx,.txt,.md"
+                  className="hidden"
+                  onChange={(e) => {
+                    const picked = e.target.files?.[0] ?? null;
+                    if (picked) setCpFile(picked);
+                  }}
+                />
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#22262E] bg-[#111317] text-[#10B981]">
+                  {cpFile ? (
+                    <FileText className="h-6 w-6" />
+                  ) : (
+                    <Upload className="h-6 w-6" />
+                  )}
+                </div>
+                {cpFile ? (
+                  <div className="mt-3 space-y-1">
+                    <p className="text-sm font-semibold text-[#F3F4F6]">
+                      {cpFile.name}
+                    </p>
+                    <p className="text-xs text-[#9CA3AF]">
+                      {(cpFile.size / 1024).toFixed(1)} KB · Klik untuk mengganti file
+                    </p>
+                  </div>
+                ) : (
+                  <div className="mt-3 space-y-1">
+                    <p className="text-sm font-medium text-[#F3F4F6]">
+                      Tarik &amp; lepas file contoh soal CP di sini, atau klik untuk memilih
+                    </p>
+                    <p className="text-xs text-[#5C6470]">
+                      Mendukung PDF soal SOCS/Lab BINUS, DOCX, PPTX, TXT, dan MD · Maksimal 15 MB
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[#9CA3AF]">
+                  Catatan Tambahan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={cpInstruction}
+                  onChange={(e) => setCpInstruction(e.target.value)}
+                  placeholder="Contoh: Pastikan ada 4 hidden test cases dan gunakan tipe data long long..."
+                  className="h-10 w-full rounded-xl border border-[#22262E] bg-[#090A0C] px-3.5 text-sm text-[#F3F4F6] placeholder:text-[#5C6470] focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
+
+              <div className="rounded-xl border border-[#22262E] bg-[#090A0C] p-3.5 text-xs text-[#9CA3AF] leading-relaxed">
+                <span className="font-semibold text-[#F3F4F6]">Yang di-generate otomatis: </span>
+                Judul, tingkat kesulitan, topik algoritma, deskripsi soal, format input &amp; output, sample + hidden test cases, hint algoritma, starter template C, dan kunci jawaban bahasa C.
+              </div>
+
+              <DialogFooter className="sm:justify-between">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGenEngine(null);
+                    setGenNote(undefined);
+                    setGenSourceName("");
+                    setModalStep("preview");
+                  }}
+                  className="text-xs text-[#9CA3AF] hover:text-[#F3F4F6] hover:underline cursor-pointer self-center sm:self-auto"
+                >
+                  Atau isi form secara manual
+                </button>
+                <div className="flex flex-col-reverse gap-2 sm:flex-row">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setAddModalOpen(false)}
+                  >
+                    Batal
+                  </Button>
+                  <Button type="submit" disabled={generatingCP || !cpFile}>
+                    {generatingCP ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Men-generate Soal CP...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-4 w-4" />
+                        Generate Otomatis
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </DialogFooter>
+            </form>
+          ) : (
+            <form onSubmit={handleCreateCPProblem} className="space-y-4">
+              {genNote && (
+                <div className="flex items-start gap-2 rounded-xl border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-3.5 py-2.5 text-xs text-[#FBBF24]">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{genNote}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2 space-y-1.5">
+                  <label className="text-xs font-medium text-[#9CA3AF]">
+                    Judul Soal
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder="Contoh: Jumlah Bilangan Prima"
+                    className="h-10 w-full rounded-xl border border-[#22262E] bg-[#090A0C] px-3 text-sm text-[#F3F4F6] placeholder:text-[#5C6470] focus:border-[#10B981] focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[#9CA3AF]">
+                    Tingkat Kesulitan
+                  </label>
+                  <Select value={newDifficulty} onValueChange={setNewDifficulty}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {CP_DIFFICULTIES.map((d) => (
+                        <SelectItem key={d} value={d}>
+                          {d}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[#9CA3AF]">
+                  Topik Algoritma
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newTopic}
+                  onChange={(e) => setNewTopic(e.target.value)}
+                  placeholder="Contoh: String, Recursion, Sorting"
+                  className="h-10 w-full rounded-xl border border-[#22262E] bg-[#090A0C] px-3 text-sm text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[#9CA3AF]">
+                  Deskripsi Soal
+                </label>
+                <textarea
+                  required
+                  rows={4}
+                  value={newDesc}
+                  onChange={(e) => setNewDesc(e.target.value)}
+                  placeholder="Jelaskan cerita soal dan aturan pengerjaan..."
+                  className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-3 text-sm text-[#F3F4F6] placeholder:text-[#5C6470] focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[#9CA3AF]">
+                    Format Input
+                  </label>
+                  <textarea
+                    required
+                    rows={2}
+                    value={newInputFmt}
+                    onChange={(e) => setNewInputFmt(e.target.value)}
+                    placeholder="Satu bilangan bulat N..."
+                    className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-2.5 text-xs text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[#9CA3AF]">
+                    Format Output
+                  </label>
+                  <textarea
+                    required
+                    rows={2}
+                    value={newOutputFmt}
+                    onChange={(e) => setNewOutputFmt(e.target.value)}
+                    placeholder="Cetak hasil perhitungan..."
+                    className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-2.5 text-xs text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Daftar Test Cases Dinamis (Sample + Hidden) */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-[#9CA3AF]">
+                    Test Cases ({newTestCases.length})
+                  </label>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      setNewTestCases((prev) => [
+                        ...prev,
+                        { input: "", expectedOutput: "", isSample: false },
+                      ])
+                    }
+                  >
+                    <Plus className="h-3.5 w-3.5 text-[#10B981]" />
+                    Tambah Test Case
+                  </Button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {newTestCases.map((tc, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-xl border border-[#22262E] bg-[#090A0C] p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-semibold text-[#F3F4F6]">
+                            Case #{idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewTestCases((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? { ...item, isSample: !item.isSample }
+                                    : item
+                                )
+                              )
+                            }
+                            className="cursor-pointer"
+                          >
+                            <Badge variant={tc.isSample ? "emerald" : "muted"}>
+                              {tc.isSample ? "Sample" : "Hidden"}
+                            </Badge>
+                          </button>
+                        </div>
+
+                        {newTestCases.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewTestCases((prev) =>
+                                prev.filter((_, i) => i !== idx)
+                              )
+                            }
+                            className="rounded-lg p-1 text-[#9CA3AF] hover:bg-[#EF4444]/15 hover:text-[#EF4444] cursor-pointer"
+                            title="Hapus test case"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <textarea
+                          rows={2}
+                          required={idx === 0}
+                          value={tc.input}
+                          onChange={(e) =>
+                            setNewTestCases((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, input: e.target.value }
+                                  : item
+                              )
+                            )
+                          }
+                          placeholder="Input..."
+                          className="w-full rounded-lg border border-[#22262E] bg-[#111317] p-2 font-mono text-xs text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
+                        />
+                        <textarea
+                          rows={2}
+                          required={idx === 0}
+                          value={tc.expectedOutput}
+                          onChange={(e) =>
+                            setNewTestCases((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, expectedOutput: e.target.value }
+                                  : item
+                              )
+                            )
+                          }
+                          placeholder="Expected Output..."
+                          className="w-full rounded-lg border border-[#22262E] bg-[#111317] p-2 font-mono text-xs text-[#34D399] focus:border-[#10B981] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[#9CA3AF]">
+                  Hint Algoritma
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newHint}
+                  onChange={(e) => setNewHint(e.target.value)}
+                  placeholder="Petunjuk singkat pendekatan algoritma..."
+                  className="h-10 w-full rounded-xl border border-[#22262E] bg-[#090A0C] px-3 text-sm text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[#9CA3AF]">
+                    Starter Template (C)
+                  </label>
+                  <textarea
+                    required
+                    rows={6}
+                    value={newStarter}
+                    onChange={(e) => setNewStarter(e.target.value)}
+                    className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-2.5 font-mono text-xs text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[#9CA3AF]">
+                    Kunci Jawaban (C)
+                  </label>
+                  <textarea
+                    required
+                    rows={6}
+                    value={newSolution}
+                    onChange={(e) => setNewSolution(e.target.value)}
+                    className="w-full rounded-xl border border-[#22262E] bg-[#090A0C] p-2.5 font-mono text-xs text-[#F3F4F6] focus:border-[#10B981] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <DialogFooter className="sm:justify-between">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setModalStep("upload")}
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  Unggah File Lain
+                </Button>
+                <div className="flex flex-col-reverse gap-2 sm:flex-row">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setAddModalOpen(false)}
+                  >
+                    Batal
+                  </Button>
+                  <Button type="submit" disabled={creatingProblem}>
+                    {creatingProblem ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Menyimpan...
+                      </>
+                    ) : (
+                      <>
+                        <Check className="h-4 w-4" />
+                        Simpan ke Arena CP
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </DialogFooter>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </div>
